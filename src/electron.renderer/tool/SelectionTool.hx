@@ -298,6 +298,63 @@ class SelectionTool extends Tool<Int> {
 	}
 
 
+	public function copySelection() {
+		if( isEmpty() ) {
+			N.error(L.t._("Nothing selected to copy"));
+			return;
+		}
+		var data = group.exportToClipboardData();
+		if( data!=null )
+			App.ME.clipboard.copyData(CLevelSelection, data);
+		else
+			N.error(L.t._("Nothing to copy in selection"));
+	}
+
+	public function cutSelection() {
+		if( isEmpty() ) {
+			N.error(L.t._("Nothing selected to cut"));
+			return;
+		}
+		var layerInsts = group.getSelectedLayerInstances();
+		copySelection();
+		if( layerInsts.length>0 ) {
+			deleteSelecteds();
+			for(li in layerInsts) {
+				editor.levelRender.invalidateLayer(li);
+				editor.ge.emit( LayerInstanceChangedGlobally(li) );
+			}
+			editor.curLevelTimeline.saveLayerStates(layerInsts);
+			select();
+		}
+	}
+
+	public function pasteSelection(?m:Coords) {
+		if( !App.ME.clipboard.is(CLevelSelection) ) {
+			N.error(L.t._("Clipboard does not contain a level selection"));
+			return;
+		}
+		var data : GenericLevelElementGroup.CopiedSelectionData = App.ME.clipboard.getParsedJson();
+		if( data==null )
+			return;
+
+		var res = group.pasteFromClipboardData(data, editor.curLevel, m);
+		if( res.changedLayers.length>0 ) {
+			editor.curLevelTimeline.saveLayerStates(res.changedLayers);
+			editor.invalidateLevelCache(editor.curLevel);
+		}
+
+		select(res.elements, false);
+		if( settings.v.emptySpaceSelection && res.pastedEmptyRects.length>0 ) {
+			for(r in res.pastedEmptyRects)
+				group.addSelectionRect(Std.int(r.leftPx), Std.int(r.rightPx), Std.int(r.topPx), Std.int(r.bottomPx));
+		}
+
+		if( res.elements.length>0 )
+			N.quick(L.t._("Pasted ::n:: element(s)", { n: res.elements.length }));
+		else
+			N.warning(L.t._("Nothing could be pasted at target position"));
+	}
+
 	override function onKeyPress(keyId:Int) {
 		super.onKeyPress(keyId);
 

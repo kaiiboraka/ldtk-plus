@@ -27,6 +27,8 @@ class EntityDef {
 	public var tilesetId : Null<Int>;
 	public var tileRect : Null<ldtk.Json.TilesetRect>;
 	public var uiTileRect : Null<ldtk.Json.TilesetRect>;
+	public var imageRelPath : Null<String>;
+	public var uiImageRelPath : Null<String>;
 	public var _oldTileId : Null<Int>;
 
 	public var hollow : Bool;
@@ -76,6 +78,14 @@ class EntityDef {
 
 	public function isTileDefined() {
 		return tilesetId!=null && tileRect!=null;
+	}
+
+	public inline function hasCustomImage() : Bool {
+		return imageRelPath!=null;
+	}
+
+	public inline function hasCustomUiImage() : Bool {
+		return uiImageRelPath!=null;
 	}
 
 	public function getDefaultTile() : Null<ldtk.Json.TilesetRect> {
@@ -176,6 +186,10 @@ class EntityDef {
 		if( o.tileRect!=null && o.tileRect.tilesetUid==null )
 			o.tileRect.tilesetUid = o.tilesetId;
 		o.uiTileRect = JsonTools.readTileRect(json.uiTileRect, true);
+		var rawImgPath : Null<String> = Reflect.field(json, "imageRelPath");
+		o.imageRelPath = (rawImgPath!=null && rawImgPath.length>0) ? rawImgPath : null;
+		var rawUiImgPath : Null<String> = Reflect.field(json, "uiImageRelPath");
+		o.uiImageRelPath = (rawUiImgPath!=null && rawUiImgPath.length>0) ? rawUiImgPath : null;
 
 		if( (cast json.tileRenderMode)=="Crop" ) json.tileRenderMode = cast "Cover";
 		o.tileRenderMode = JsonTools.readEnum(ldtk.Json.EntityTileRenderMode, json.tileRenderMode, false, FitInside);
@@ -199,7 +213,7 @@ class EntityDef {
 	}
 
 	public function toJson(p:Project) : ldtk.Json.EntityDefJson {
-		return {
+		var json : ldtk.Json.EntityDefJson = {
 			identifier: identifier,
 			uid: uid,
 			tags: tags.toJson(),
@@ -239,6 +253,11 @@ class EntityDef {
 
 			fieldDefs: fieldDefs.map( function(fd) return fd.toJson() ),
 		}
+		if( imageRelPath!=null )
+			Reflect.setField(json, "imageRelPath", imageRelPath);
+		if( uiImageRelPath!=null )
+			Reflect.setField(json, "uiImageRelPath", uiImageRelPath);
+		return json;
 	}
 
 

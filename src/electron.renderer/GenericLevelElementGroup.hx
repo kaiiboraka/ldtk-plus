@@ -1,5 +1,28 @@
 typedef SelectionBounds = { top:Float, left:Float, right:Float, bottom:Float }
 
+typedef CopiedSelectionLayerData = {
+	var layerDefUid : Int;
+	var layerType : String;
+	var gridSize : Int;
+	var ?intGrid : Array<{ dcx:Int, dcy:Int, v:Int }>;
+	var ?tiles : Array<{ dcx:Int, dcy:Int, stack:Array<{ tileId:Int, flips:Int }> }>;
+	var ?entities : Array<{ dx:Int, dy:Int, json:ldtk.Json.EntityInstanceJson }>;
+}
+
+typedef CopiedSelectionData = {
+	var sourceProjectIid : String;
+	var smartGridSize : Int;
+	var originPx : { x:Int, y:Int };
+	var emptyRects : Array<{ leftPx:Float, rightPx:Float, topPx:Float, bottomPx:Float }>;
+	var layers : Array<CopiedSelectionLayerData>;
+}
+
+typedef PasteSelectionResult = {
+	var elements : Array<GenericLevelElement>;
+	var changedLayers : Array<data.inst.LayerInstance>;
+	var pastedEmptyRects : Array<{ leftPx:Float, rightPx:Float, topPx:Float, bottomPx:Float }>;
+}
+
 class GenericLevelElementGroup {
 	static var SELECTION_COLOR = 0xffcc00;
 	var editor(get,never): Editor; inline function get_editor() return Editor.ME;
@@ -855,6 +878,360 @@ class GenericLevelElementGroup {
 				case _:
 			}
 	}
+
+	public function exportToClipboardData() : Null<CopiedSelectionData> {
+		if( isEmpty() )
+			return null;
+
+		var smartGrid = Std.int(getSmartSnapGrid());
+		if( smartGrid<=0 )
+			smartGrid = editor.project.defaultGridSize;
+
+		var originX = Std.int( Math.floor(bounds.left / smartGrid) * smartGrid );
+		var originY = Std.int( Math.floor(bounds.top / smartGrid) * smartGrid );
+
+		var copiedRects = [];
+		for(r in originalRects)
+			copiedRects.push({
+				leftPx: r.leftPx - originX,
+				rightPx: r.rightPx - originX,
+				topPx: r.topPx - originY,
+				bottomPx: r.bottomPx - originY,
+			});
+
+		var layerMap : Map<Int, CopiedSelectionLayerData> = new Map();
+		var layerOrder : Array<Int> = [];
+		var seenEntities : Map<String, Bool> = new Map();
+
+		function _getOrCreateLayer(li:data.inst.LayerInstance) : CopiedSelectionLayerData {
+			var ld = layerMap.get(li.layerDefUid);
+			if( ld==null ) {
+				ld = {
+					layerDefUid: li.layerDefUid,
+					layerType: li.def.type.getName(),
+					gridSize: Std.int(li.def.scaledGridSize),
+				};
+				layerMap.set(li.layerDefUid, ld);
+				layerOrder.push(li.layerDefUid);
+			}
+			return ld;
+		}
+
+		for(ge in elements) {
+			switch ge {
+				case null:
+
+				case GridCell(li, cx, cy):
+					if( !li.hasAnyGridValue(cx,cy) )
+						continue;
+
+					var originCx = Std.int( Math.floor((originX - li.pxParallaxX) / li.def.scaledGridSize) );
+					var originCy = Std.int( Math.floor((originY - li.pxParallaxY) / li.def.scaledGridSize) );
+					var dcx = cx - originCx;
+					var dcy = cy - originCy;
+
+					switch li.def.type {
+						case IntGrid:
+							if( li.hasIntGrid(cx,cy) ) {
+								var ldata = _getOrCreateLayer(li);
+								if( ldata.intGrid==null )
+									ldata.intGrid = [];
+								ldata.intGrid.push({
+									dcx: dcx,
+									dcy: dcy,
+									v: li.getIntGrid(cx,cy),
+								});
+							}
+
+						case Tiles:
+							if( li.hasAnyGridTile(cx,cy) ) {
+								var ldata = _getOrCreateLayer(li);
+								if( ldata.tiles==null )
+									ldata.tiles = [];
+								var stackCopy = [];
+								for(t in li.getGridTileStack(cx,cy))
+									stackCopy.push({ tileId: t.tileId, flips: t.flips });
+								ldata.tiles.push({
+									dcx: dcx,
+									dcy: dcy,
+									stack: stackCopy,
+								});
+							}
+
+						case Entities, AutoLayer:
+					}
+
+				case Entity(li, ei):
+					if( seenEntities.exists(ei.iid) )
+						continue;
+					seenEntities.set(ei.iid, true);
+					var ldata = _getOrCreateLayer(li);
+					if( ldata.entities==null )
+						ldata.entities = [];
+					ldata.entities.push({
+						dx: Std.int( (li.pxParallaxX + ei.x * li.def.getScale()) - originX ),
+						dy: Std.int( (li.pxParallaxY + ei.y * li.def.getScale()) - originY ),
+						json: ei.toJson(li),
+					});
+
+				case PointField(_):
+					// Entity point fields are already serialized inside EntityInstance.toJson()
+			}
+		}
+
+		var layers : Array<CopiedSelectionLayerData> = [];
+		for(uid in layerOrder)
+			layers.push( layerMap.get(uid) );
+
+		if( layers.length==0 && copiedRects.length==0 )
+			return null;
+
+		return {
+			sourceProjectIid: editor.project.iid,
+			smartGridSize: smartGrid,
+			originPx: { x: originX, y: originY },
+			emptyRects: copiedRects,
+			layers: layers,
+		};
+	}
+
+
+	public function pasteFromClipboardData(clipData:CopiedSelectionData, targetLevel:data.Level, ?pasteAt:Coords) : PasteSelectionResult {
+		var pastedElements : Array<GenericLevelElement> = [];
+		var changedLayerMap : Map<data.inst.LayerInstance, data.inst.LayerInstance> = new Map();
+		var pastedEmptyRects : Array<{ leftPx:Float, rightPx:Float, topPx:Float, bottomPx:Float }> = [];
+
+		if( clipData==null || targetLevel==null || ( (clipData.layers==null || clipData.layers.length==0) && (clipData.emptyRects==null || clipData.emptyRects.length==0) ) )
+			return { elements: pastedElements, changedLayers: [], pastedEmptyRects: pastedEmptyRects };
+
+		var snap = clipData.smartGridSize>0 ? clipData.smartGridSize : editor.project.defaultGridSize;
+		var anchorX : Int;
+		var anchorY : Int;
+		if( pasteAt!=null && pasteAt.levelX>=0 && pasteAt.levelX<targetLevel.pxWid && pasteAt.levelY>=0 && pasteAt.levelY<targetLevel.pxHei ) {
+			anchorX = Std.int( Math.floor(pasteAt.levelX / snap) * snap );
+			anchorY = Std.int( Math.floor(pasteAt.levelY / snap) * snap );
+		}
+		else if( clipData.originPx!=null ) {
+			anchorX = M.iclamp( Std.int(Math.floor(clipData.originPx.x / snap) * snap), 0, M.imax(0, targetLevel.pxWid - snap) );
+			anchorY = M.iclamp( Std.int(Math.floor(clipData.originPx.y / snap) * snap), 0, M.imax(0, targetLevel.pxHei - snap) );
+		}
+		else {
+			anchorX = 0;
+			anchorY = 0;
+		}
+
+		// Clear destination cells if empty-space selection rectangles were copied
+		if( clipData.emptyRects!=null && clipData.emptyRects.length>0 ) {
+			for(r in clipData.emptyRects) {
+				pastedEmptyRects.push({
+					leftPx: r.leftPx + anchorX,
+					rightPx: r.rightPx + anchorX,
+					topPx: r.topPx + anchorY,
+					bottomPx: r.bottomPx + anchorY,
+				});
+			}
+
+			var targetLayers = App.ME.settings.v.singleLayerMode
+				? [ editor.curLayerInstance ]
+				: targetLevel.layerInstances;
+			for(li in targetLayers)
+				if( li!=null && editor.levelRender.isLayerVisible(li) && (li.def.type==IntGrid || li.def.type==Tiles) ) {
+					for(r in pastedEmptyRects) {
+						for(cx in li.levelToLayerCx(r.leftPx)...li.levelToLayerCx(r.rightPx+1))
+						for(cy in li.levelToLayerCy(r.topPx)...li.levelToLayerCy(r.bottomPx+1)) {
+							if( !li.isValid(cx,cy) )
+								continue;
+							editor.curLevelTimeline.markGridChange(li, cx, cy);
+							if( li.def.type==IntGrid )
+								li.removeIntGrid(cx, cy, false);
+							else if( li.def.type==Tiles )
+								li.removeAllGridTiles(cx, cy, false);
+						}
+					}
+					changedLayerMap.set(li, li);
+				}
+		}
+
+		var oldIidToNewEi : Map<String, data.inst.EntityInstance> = new Map();
+		var pastedEntities : Array<{ ei:data.inst.EntityInstance, oldGrid:Array<Int>, targetLi:data.inst.LayerInstance }> = [];
+		var outOfBoundsRemovals : Array<String> = [];
+		var missingLayerCount = 0;
+
+		if( clipData.layers!=null ) {
+			for(ldata in clipData.layers) {
+				var targetLi = targetLevel.getLayerInstance(ldata.layerDefUid);
+				if( targetLi==null ) {
+					missingLayerCount++;
+					continue;
+				}
+
+				var baseCx = Std.int( Math.round((anchorX - targetLi.pxParallaxX) / targetLi.def.scaledGridSize) );
+				var baseCy = Std.int( Math.round((anchorY - targetLi.pxParallaxY) / targetLi.def.scaledGridSize) );
+
+				switch targetLi.def.type {
+					case IntGrid:
+						if( ldata.intGrid!=null ) {
+							for(cell in ldata.intGrid) {
+								var tcx = baseCx + cell.dcx;
+								var tcy = baseCy + cell.dcy;
+								if( !targetLi.isValid(tcx,tcy) )
+									continue;
+								editor.curLevelTimeline.markGridChange(targetLi, tcx, tcy);
+								targetLi.setIntGrid(tcx, tcy, cell.v, false);
+								pastedElements.push( GridCell(targetLi, tcx, tcy) );
+								changedLayerMap.set(targetLi, targetLi);
+							}
+						}
+
+					case Tiles:
+						if( ldata.tiles!=null ) {
+							for(cell in ldata.tiles) {
+								var tcx = baseCx + cell.dcx;
+								var tcy = baseCy + cell.dcy;
+								if( !targetLi.isValid(tcx,tcy) )
+									continue;
+								editor.curLevelTimeline.markGridChange(targetLi, tcx, tcy);
+								targetLi.removeAllGridTiles(tcx, tcy, false);
+								var stacking = cell.stack.length>1 || App.ME.settings.v.tileStacking;
+								for(t in cell.stack)
+									targetLi.addGridTile(tcx, tcy, t.tileId, t.flips, stacking, false);
+								pastedElements.push( GridCell(targetLi, tcx, tcy) );
+								changedLayerMap.set(targetLi, targetLi);
+							}
+						}
+
+					case Entities:
+						if( ldata.entities!=null ) {
+							for(entData in ldata.entities) {
+								if( entData.json==null )
+									continue;
+								var ed = editor.project.defs.getEntityDef(entData.json.defUid);
+								if( ed==null )
+									continue;
+
+								if( ed.maxCount>0 ) {
+									var all = editor.project.getAllEntitiesFromLimitScope(targetLi, ed, ed.limitScope);
+									if( all.length>=ed.maxCount ) {
+										N.error(L.t._("You cannot have more than ::n:: ::name::.", { n:ed.maxCount, name:ed.identifier }));
+										continue;
+									}
+								}
+
+								var oldIid : String = entData.json.iid;
+								var cloneJson : ldtk.Json.EntityInstanceJson = haxe.Json.parse( haxe.Json.stringify(entData.json) );
+								cloneJson.iid = editor.project.generateUniqueId_UUID();
+
+								var newEi = data.inst.EntityInstance.fromJson(editor.project, targetLi, cloneJson);
+								newEi.x = Std.int( (anchorX + entData.dx - targetLi.pxParallaxX) / targetLi.def.getScale() );
+								newEi.y = Std.int( (anchorY + entData.dy - targetLi.pxParallaxY) / targetLi.def.getScale() );
+
+								if( !ed.allowOutOfBounds && newEi.isOutOfLayerBounds() ) {
+									outOfBoundsRemovals.push(ed.identifier);
+									continue;
+								}
+
+								targetLi.entityInstances.push(newEi);
+								editor.project.registerEntityInstance(newEi);
+								editor.curLevelTimeline.markEntityChange(newEi);
+								oldIidToNewEi.set(oldIid, newEi);
+								pastedEntities.push({
+									ei: newEi,
+									oldGrid: entData.json.__grid!=null && entData.json.__grid.length>=2 ? entData.json.__grid : [0, 0],
+									targetLi: targetLi,
+								});
+								pastedElements.push( Entity(targetLi, newEi) );
+								changedLayerMap.set(targetLi, targetLi);
+							}
+						}
+
+					case AutoLayer:
+				}
+			}
+		}
+
+		// Remap entity point fields & entity references after all pasted entities are registered
+		for(p in pastedEntities) {
+			var dcx = p.ei.getCx(p.targetLi.def) - p.oldGrid[0];
+			var dcy = p.ei.getCy(p.targetLi.def) - p.oldGrid[1];
+
+			for(fi in p.ei.getFieldInstancesOfType(F_Point)) {
+				var i = 0;
+				while( i<fi.getArrayLength() ) {
+					var pt = fi.getPointGrid(i);
+					if( pt!=null ) {
+						var ncx = pt.cx + dcx;
+						var ncy = pt.cy + dcy;
+						if( p.targetLi.isValid(ncx, ncy) ) {
+							fi.parseValue(i, ncx + Const.POINT_SEPARATOR + ncy);
+							pastedElements.push( PointField(p.targetLi, p.ei, fi, i) );
+							i++;
+						}
+						else if( fi.def.isArray ) {
+							fi.removeArrayValue(i);
+						}
+						else {
+							fi.parseValue(i, null);
+							i++;
+						}
+					}
+					else
+						i++;
+				}
+			}
+
+			for(fi in p.ei.getFieldInstancesOfType(F_EntityRef)) {
+				var i = 0;
+				while( i<fi.getArrayLength() ) {
+					var refIid = fi.getEntityRefIid(i);
+					if( refIid!=null ) {
+						if( oldIidToNewEi.exists(refIid) ) {
+							var peer = oldIidToNewEi.get(refIid);
+							fi.setEntityRefTo(i, p.ei, peer);
+							i++;
+						}
+						else {
+							var ext = editor.project.getEntityInstanceByIid(refIid);
+							if( ext!=null && (fi.def.allowOutOfLevelRef || ext._li.level==p.targetLi.level) ) {
+								editor.project.registerReverseIidRef(p.ei.iid, ext.iid);
+								i++;
+							}
+							else if( fi.def.isArray ) {
+								fi.removeArrayValue(i);
+							}
+							else {
+								fi.parseValue(i, null);
+								i++;
+							}
+						}
+					}
+					else
+						i++;
+				}
+			}
+
+			editor.ge.emit( EntityInstanceAdded(p.ei) );
+		}
+
+		if( outOfBoundsRemovals.length>0 )
+			N.warning( L.t._("Out-of-bounds entity skipped: ::names::", { names: outOfBoundsRemovals.join(", ") }) );
+
+		if( missingLayerCount>0 )
+			N.warning( L.t._("Skipped ::n:: layer(s) not present in target level.", { n: missingLayerCount }) );
+
+		var changedLayers = [];
+		for(li in changedLayerMap) {
+			editor.ge.emit( LayerInstanceChangedGlobally(li) );
+			editor.levelRender.invalidateLayer(li);
+			changedLayers.push(li);
+		}
+
+		return {
+			elements: pastedElements,
+			changedLayers: changedLayers,
+			pastedEmptyRects: pastedEmptyRects,
+		};
+	}
+
 
 	public function onPostUpdate() {
 		if( invalidatedSelectRender ) {

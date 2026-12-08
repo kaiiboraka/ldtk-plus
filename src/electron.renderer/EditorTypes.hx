@@ -220,6 +220,8 @@ enum ClipboardType {
 
 	CRuleGroup;
 	CRule;
+
+	CLevelSelection;
 }
 
 typedef CachedIID = {
@@ -265,6 +267,9 @@ enum AppCommand {
 	@k("ctrl z") C_Undo;
 	@k("ctrl y") C_Redo;
 	@k("ctrl a") C_SelectAll;
+	@k("ctrl c") C_CopySelection;
+	@k("ctrl x") C_CutSelection;
+	@k("ctrl v") C_PasteSelection;
 	@k("tab") C_ZenMode;
 	@k("h") C_ShowHelp;
 	@k("shift w, ², `, [zqsd] w, [arrows] w") C_ToggleWorldMode;

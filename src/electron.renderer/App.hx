@@ -619,6 +619,9 @@ class App extends dn.Process {
 			case C_Undo:
 			case C_Redo:
 			case C_SelectAll:
+			case C_CopySelection:
+			case C_CutSelection:
+			case C_PasteSelection:
 			case C_ZenMode:
 			case C_ShowHelp:
 			case C_ToggleWorldMode:

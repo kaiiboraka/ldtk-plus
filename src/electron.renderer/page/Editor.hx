@@ -349,6 +349,14 @@ class Editor extends Page {
 			if( l.bgRelPath!=null )
 				watcher.watchImage(l.bgRelPath);
 
+		// Entity standalone image hot-reloading
+		for( ed in project.defs.entities ) {
+			if( ed.imageRelPath!=null )
+				watcher.watchImage(ed.imageRelPath);
+			if( ed.uiImageRelPath!=null )
+				watcher.watchImage(ed.uiImageRelPath);
+		}
+
 		for( ed in project.defs.externalEnums )
 			watcher.watchEnum(ed);
 
@@ -428,6 +436,19 @@ class Editor extends Page {
 					if( curLevel==l )
 						levelRender.invalidateUiAndBg();
 				}
+
+			// Update entity standalone visuals & UI icons
+			var anyEntityUpdated = false;
+			for(ed in project.defs.entities)
+				if( ed.imageRelPath==relPath || ed.uiImageRelPath==relPath ) {
+					anyEntityUpdated = true;
+					break;
+				}
+			if( anyEntityUpdated ) {
+				ge.emit(EntityDefChanged);
+				worldRender.invalidateAllLevelRenders();
+				levelRender.invalidateAll();
+			}
 		}
 		else
 			N.error("Unknown watched image changed: "+relPath);
@@ -795,6 +816,18 @@ class Editor extends Page {
 					else
 						N.error("Nothing to select");
 				}
+
+			case C_CopySelection:
+				if( !worldMode && !hasInputFocus() && !ui.Modal.hasAnyOpen() )
+					selectionTool.copySelection();
+
+			case C_CutSelection:
+				if( !worldMode && !hasInputFocus() && !ui.Modal.hasAnyOpen() )
+					selectionTool.cutSelection();
+
+			case C_PasteSelection:
+				if( !worldMode && !hasInputFocus() && !ui.Modal.hasAnyOpen() )
+					selectionTool.pasteSelection(getMouse());
 
 			case C_ToggleGrid:
 				setGrid( !settings.v.grid );

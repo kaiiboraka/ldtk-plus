@@ -10,6 +10,8 @@ class EditEntityDefs extends ui.modal.Panel {
 	var jPreview(get,never) : js.jquery.JQuery; inline function get_jPreview() return jContent.find(".previewWrapper");
 
 	var curEntity : Null<data.def.EntityDef>;
+	var pickCustomImageForUid = -1;
+	var pickCustomUiImageForUid = -1;
 	public var fieldsForm : FieldDefsForm;
 	var search : QuickSearch;
 
@@ -280,10 +282,12 @@ class EditEntityDefs extends ui.modal.Panel {
 			jMinMax.hide();
 
 		// Display renderMode form fields based on current mode
+		var useCustomImage = curEntity.hasCustomImage() || pickCustomImageForUid==curEntity.uid;
 		var jRenderModeBlock = jEntityForm.find("dd.renderMode");
 		JsTools.removeClassReg(jRenderModeBlock, ~/mode_\S+/g);
-		jRenderModeBlock.addClass("mode_"+curEntity.renderMode);
+		jRenderModeBlock.addClass( useCustomImage ? "mode_Tile" : "mode_"+curEntity.renderMode );
 		jRenderModeBlock.find(".tilePicker").empty();
+		jRenderModeBlock.find(".entityImagePicker").empty();
 
 		// Color
 		var col = jEntityForm.find("input[name=color]");
@@ -299,7 +303,7 @@ class EditEntityDefs extends ui.modal.Panel {
 		i.setBounds(0, 1);
 		i.enablePercentageMode();
 		i.linkEvent( EntityDefChanged );
-		i.setEnabled(curEntity.renderMode==Tile);
+		i.setEnabled(curEntity.renderMode==Tile || useCustomImage);
 
 		var i = Input.linkToHtmlInput(curEntity.fillOpacity, jEntityForm.find("#fillOpacity"));
 		i.setBounds(0, 1);
@@ -331,25 +335,39 @@ class EditEntityDefs extends ui.modal.Panel {
 				case Tile: null;
 			});
 		}
+		var jImgOptGroup = new J('<optgroup label="Custom image"/>');
+		jImgOptGroup.appendTo(jRenderSelect);
+		jImgOptGroup.append( new J('<option value="@image">${Lang.t._("Image file...")}</option>') );
 		JsTools.appendTilesetsToSelect(project, jRenderSelect);
 
 		// Pick render mode
 		jRenderSelect.change( function(ev) {
-			var oldMode = curEntity.renderMode;
+			var wasTextured = curEntity.renderMode==Tile || curEntity.hasCustomImage() || pickCustomImageForUid==curEntity.uid;
+			var oldImg = curEntity.imageRelPath;
 			curEntity._oldTileId = null;
 			curEntity.tileRect = null; // NOTE: important to clear as tilesetUid is also stored in it!
 
 			var raw : String = jRenderSelect.val();
-			if( M.isValidNumber(Std.parseInt(raw)) ) {
+			if( raw=="@image" ) {
+				// Standalone image file
+				curEntity.renderMode = Rectangle;
+				curEntity.tilesetId = null;
+				pickCustomImageForUid = curEntity.uid;
+			}
+			else if( M.isValidNumber(Std.parseInt(raw)) ) {
 				// Tileset UID
 				curEntity.renderMode = Tile;
 				curEntity.tilesetId = Std.parseInt(raw);
-		}
+				curEntity.imageRelPath = null;
+				pickCustomImageForUid = -1;
+			}
 			else {
 				if( raw.indexOf("!")==0 ) {
 					// Shape
 					curEntity.renderMode = ldtk.Json.EntityRenderMode.createByName( raw.substr(1) );
 					curEntity.tilesetId = null;
+					curEntity.imageRelPath = null;
+					pickCustomImageForUid = -1;
 				}
 				else {
 					// Embed tileset
@@ -357,16 +375,22 @@ class EditEntityDefs extends ui.modal.Panel {
 					var td = project.defs.getEmbedTileset(embedId);
 					curEntity.renderMode = Tile;
 					curEntity.tilesetId = td.uid;
+					curEntity.imageRelPath = null;
+					pickCustomImageForUid = -1;
 				}
 			}
 
+			if( oldImg!=null && curEntity.imageRelPath!=oldImg && !project.isImageRelPathUsed(oldImg) )
+				editor.watcher.stopWatchingRel(oldImg);
+
+			var isTextured = curEntity.renderMode==Tile || curEntity.hasCustomImage() || pickCustomImageForUid==curEntity.uid;
 			// Re-init opacities
-			if( oldMode!=Tile && curEntity.renderMode==Tile ) {
+			if( !wasTextured && isTextured ) {
 				curEntity.tileOpacity = 1;
 				curEntity.fillOpacity = 0.08;
 				curEntity.lineOpacity = 0;
 			}
-			if( oldMode==Tile && curEntity.renderMode!=Tile ) {
+			if( wasTextured && !isTextured ) {
 				curEntity.tileOpacity = 1;
 				curEntity.fillOpacity = 1;
 				curEntity.lineOpacity = 1;
@@ -375,7 +399,9 @@ class EditEntityDefs extends ui.modal.Panel {
 			editor.ge.emit( EntityDefChanged );
 		});
 
-		if( curEntity.tilesetId!=null ) {
+		if( useCustomImage )
+			jRenderSelect.val("@image");
+		else if( curEntity.tilesetId!=null ) {
 			var td = project.defs.getTilesetDef(curEntity.tilesetId);
 			if( td.isUsingEmbedAtlas() )
 				jRenderSelect.val( td.embedAtlas.getName() );
@@ -443,8 +469,36 @@ class EditEntityDefs extends ui.modal.Panel {
 			createNineSliceInput(3, "nineSliceLeft");
 		}
 
-		// Tile rect picker
-		if( curEntity.renderMode==Tile ) {
+		// Tile rect picker or standalone image picker
+		if( useCustomImage ) {
+			var jImg = JsTools.createImagePicker(project, curEntity.imageRelPath, (relPath)->{
+				var old = curEntity.imageRelPath;
+				if( relPath==null && old!=null ) {
+					curEntity.imageRelPath = null;
+					if( !project.isImageRelPathUsed(old) )
+						editor.watcher.stopWatchingRel(old);
+				}
+				else if( relPath!=null ) {
+					var chk = project.checkImageBeforeLoading(relPath);
+					if( chk!=Ok ) {
+						ui.modal.dialog.Message.error( L.imageLoadingMessage(relPath, chk) );
+						return;
+					}
+					var img = project.getOrLoadImage(relPath);
+					if( img==null ) {
+						ui.modal.dialog.Message.error( L.t._("Could not load this image") );
+						return;
+					}
+					curEntity.imageRelPath = relPath;
+					if( old!=null && old!=relPath && !project.isImageRelPathUsed(old) )
+						editor.watcher.stopWatchingRel(old);
+					editor.watcher.watchImage(relPath);
+				}
+				editor.ge.emit(EntityDefChanged);
+			});
+			jImg.appendTo( jRenderModeBlock.find(".entityImagePicker") );
+		}
+		else if( curEntity.renderMode==Tile ) {
 			var jPicker = JsTools.createTileRectPicker(
 				curEntity.tilesetId,
 				curEntity.tileRect,
@@ -459,23 +513,89 @@ class EditEntityDefs extends ui.modal.Panel {
 		}
 
 
-		// UI override tile
-		JsTools.createTilesetSelect(
-			project,
-			jEntityForm.find(".uiTileset"),
-			curEntity.uiTileRect!=null ? curEntity.uiTileRect.tilesetUid : null,
-			true,
-			"Use default editor visual",
-			(uid)->{
-				if( uid!=null )
-					curEntity.uiTileRect = { tilesetUid: uid, x: 0, y: 0, w: 0, h:0, }
-				else
-					curEntity.uiTileRect = null;
-				editor.ge.emit(EntityDefChanged);
+		// UI override tile or standalone image
+		var useCustomUiImage = curEntity.hasCustomUiImage() || pickCustomUiImageForUid==curEntity.uid;
+		var jUiSelect = jEntityForm.find(".uiTileset");
+		jUiSelect.off().empty().show().removeClass("required").removeClass("noValue");
+		jUiSelect.append( new J('<option value="-1">-- Use default editor visual --</option>') );
+		var jUiImgOptGroup = new J('<optgroup label="Custom image"/>');
+		jUiImgOptGroup.appendTo(jUiSelect);
+		jUiImgOptGroup.append( new J('<option value="@image">${Lang.t._("Image file...")}</option>') );
+		JsTools.appendTilesetsToSelect(project, jUiSelect);
+
+		if( useCustomUiImage )
+			jUiSelect.val("@image");
+		else if( curEntity.uiTileRect!=null ) {
+			var td = project.defs.getTilesetDef(curEntity.uiTileRect.tilesetUid);
+			if( td!=null && td.isUsingEmbedAtlas() )
+				jUiSelect.val( td.embedAtlas.getName() );
+			else
+				jUiSelect.val( Std.string(curEntity.uiTileRect.tilesetUid) );
+		}
+		else {
+			jUiSelect.val("-1");
+			jUiSelect.addClass("noValue");
+		}
+
+		jUiSelect.change( (_)->{
+			var oldUiImg = curEntity.uiImageRelPath;
+			var raw : String = jUiSelect.val();
+			if( raw=="-1" ) {
+				curEntity.uiTileRect = null;
+				curEntity.uiImageRelPath = null;
+				pickCustomUiImageForUid = -1;
 			}
-		);
+			else if( raw=="@image" ) {
+				curEntity.uiTileRect = null;
+				pickCustomUiImageForUid = curEntity.uid;
+			}
+			else {
+				var tid : Null<Int> = Std.parseInt(raw);
+				if( !M.isValidNumber(tid) ) {
+					var id = ldtk.Json.EmbedAtlas.createByName(raw);
+					var td = project.defs.getEmbedTileset(id);
+					tid = td.uid;
+				}
+				curEntity.uiImageRelPath = null;
+				pickCustomUiImageForUid = -1;
+				curEntity.uiTileRect = { tilesetUid: tid, x: 0, y: 0, w: 0, h: 0 };
+			}
+			if( oldUiImg!=null && curEntity.uiImageRelPath!=oldUiImg && !project.isImageRelPathUsed(oldUiImg) )
+				editor.watcher.stopWatchingRel(oldUiImg);
+			editor.ge.emit(EntityDefChanged);
+		});
+
 		var jUiTilePickerWrapper = jEntityForm.find(".uiTilePicker").empty();
-		if( curEntity.uiTileRect!=null ) {
+		var jUiImagePickerWrapper = jEntityForm.find(".uiImagePicker").empty();
+		if( useCustomUiImage ) {
+			var jImg = JsTools.createImagePicker(project, curEntity.uiImageRelPath, (relPath)->{
+				var old = curEntity.uiImageRelPath;
+				if( relPath==null && old!=null ) {
+					curEntity.uiImageRelPath = null;
+					if( !project.isImageRelPathUsed(old) )
+						editor.watcher.stopWatchingRel(old);
+				}
+				else if( relPath!=null ) {
+					var chk = project.checkImageBeforeLoading(relPath);
+					if( chk!=Ok ) {
+						ui.modal.dialog.Message.error( L.imageLoadingMessage(relPath, chk) );
+						return;
+					}
+					var img = project.getOrLoadImage(relPath);
+					if( img==null ) {
+						ui.modal.dialog.Message.error( L.t._("Could not load this image") );
+						return;
+					}
+					curEntity.uiImageRelPath = relPath;
+					if( old!=null && old!=relPath && !project.isImageRelPathUsed(old) )
+						editor.watcher.stopWatchingRel(old);
+					editor.watcher.watchImage(relPath);
+				}
+				editor.ge.emit(EntityDefChanged);
+			});
+			jUiImagePickerWrapper.append( jImg );
+		}
+		else if( curEntity.uiTileRect!=null ) {
 			var jPicker = JsTools.createTileRectPicker(
 				curEntity.uiTileRect.tilesetUid,
 				curEntity.uiTileRect.w>0 ? curEntity.uiTileRect : null,

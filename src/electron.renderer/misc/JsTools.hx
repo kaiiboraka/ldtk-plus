@@ -273,17 +273,58 @@ class JsTools {
 	}
 
 
+	public static function createHtmlImageFromRelPath(project:data.Project, relPath:String) : Null<js.jquery.JQuery> {
+		var cached = project.getOrLoadImage(relPath);
+		if( cached==null || cached.pixels==null )
+			return null;
+		var pngCached = project.getOrLoadImageSub(relPath, 0, 0, cached.pixels.width, cached.pixels.height);
+		if( pngCached==null )
+			return null;
+		var img = new js.html.Image(pngCached.pixels.width, pngCached.pixels.height);
+		img.src = 'data:image/png;base64,${pngCached.base64}';
+		var jImg = new J(img);
+		jImg.css({
+			maxWidth: "100%",
+			maxHeight: "100%",
+			objectFit: "contain",
+			imageRendering: "pixelated",
+		});
+		return jImg;
+	}
+
 	public static function createEntityPreview(project:data.Project, ed:data.def.EntityDef, sizePx=32) {
 		var jWrapper = new J('<div class="entityPreview icon"></div>');
 		jWrapper.css("width", sizePx+"px");
 		jWrapper.css("height", sizePx+"px");
 
-		if( ed.uiTileRect!=null && ed.uiTileRect.w>0 ) {
+		if( ed.uiImageRelPath!=null ) {
+			// Alt custom UI image
+			var jImg = createHtmlImageFromRelPath(project, ed.uiImageRelPath);
+			if( jImg!=null )
+				jWrapper.append(jImg);
+		}
+		else if( ed.uiTileRect!=null && ed.uiTileRect.w>0 ) {
 			// Alt custom UI tile
 			var td = project.defs.getTilesetDef(ed.uiTileRect.tilesetUid);
 			if( td!=null ) {
 				var jImg = td.createTileHtmlImageFromRect(ed.uiTileRect);
 				jWrapper.append(jImg);
+			}
+		}
+		else if( ed.imageRelPath!=null ) {
+			// Standalone entity image
+			var jImg = createHtmlImageFromRelPath(project, ed.imageRelPath);
+			if( jImg!=null ) {
+				jWrapper.append(jImg);
+				jImg.css("opacity", ed.tileOpacity);
+			}
+			if( ed.lineOpacity>0 ) {
+				jWrapper.addClass("hasBg");
+				jWrapper.css("outline", "1px solid "+new dn.Col(ed.color).toCssRgba(ed.lineOpacity));
+			}
+			if( ed.fillOpacity>0 ) {
+				jWrapper.addClass("hasBg");
+				jWrapper.css("background-color", new dn.Col(ed.color).toCssRgba(ed.fillOpacity));
 			}
 		}
 		else if( ed.renderMode==Tile && ed.tileRect!=null ) {

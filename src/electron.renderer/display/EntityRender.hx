@@ -124,10 +124,10 @@ class EntityRender extends dn.Process {
 
 		var zoomScale = 1 / Editor.ME.camera.adjustedZoom;
 
-		// Render a tile
-		function _renderTile(rect:ldtk.Json.TilesetRect, mode:ldtk.Json.EntityTileRenderMode) {
-			if( rect==null || Editor.ME.project.defs.getTilesetDef(rect.tilesetUid)==null ) {
-				// Missing tile
+		// Render a texture (from either a tileset rect or a standalone image)
+		function _renderTexture(t:Null<h2d.Tile>, mode:ldtk.Json.EntityTileRenderMode) {
+			if( t==null ) {
+				// Missing tile or image
 				var p = 2;
 				g.lineStyle(3*zoomScale, 0xff0000);
 				g.moveTo(p,p);
@@ -143,8 +143,6 @@ class EntityRender extends dn.Process {
 				g.drawRect(0, 0, w, h);
 
 				// Texture
-				var td = Editor.ME.project.defs.getTilesetDef(rect.tilesetUid);
-				var t = td.getTileRect(rect);
 				var alpha = ed.tileOpacity;
 				switch mode {
 					case Stretch:
@@ -230,11 +228,32 @@ class EntityRender extends dn.Process {
 			}
 		}
 
+		// Render a tile
+		function _renderTile(rect:ldtk.Json.TilesetRect, mode:ldtk.Json.EntityTileRenderMode) {
+			if( rect==null || Editor.ME.project.defs.getTilesetDef(rect.tilesetUid)==null )
+				_renderTexture(null, mode);
+			else {
+				var td = Editor.ME.project.defs.getTilesetDef(rect.tilesetUid);
+				_renderTexture(td.getTileRect(rect), mode);
+			}
+		}
+
+		// Render a standalone image
+		function _renderImage(relPath:String, mode:ldtk.Json.EntityTileRenderMode) {
+			var cached = Editor.ME.project.getOrLoadImage(relPath);
+			var t = cached!=null ? h2d.Tile.fromTexture(cached.tex) : null;
+			_renderTexture(t, mode);
+		}
+
 		// Base render
 		var smartTile = ei==null ? ed.getDefaultTile() : ei.getSmartTile();
 		if( smartTile!=null ) {
 			// Tile (from either Def or a field)
 			_renderTile(smartTile, ed.tileRenderMode);
+		}
+		else if( ed.imageRelPath!=null ) {
+			// Standalone entity image
+			_renderImage(ed.imageRelPath, ed.tileRenderMode);
 		}
 		else
 			switch ed.renderMode {

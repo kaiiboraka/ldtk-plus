@@ -857,6 +857,16 @@ class Project {
 			img.tex.dispose();
 			imageCache.remove(relPath);
 		}
+		var subPrefix = relPath + "_";
+		var subKeys = [ for(k in imageCache.keys()) if( k.indexOf(subPrefix)==0 ) k ];
+		for(k in subKeys) {
+			var subImg = imageCache.get(k);
+			subImg.base64 = null;
+			subImg.bytes = null;
+			subImg.pixels.dispose();
+			subImg.tex.dispose();
+			imageCache.remove(k);
+		}
 	}
 
 
@@ -1029,17 +1039,28 @@ class Project {
 		return arr;
 	}
 
-	function isCachedImageUsed(img:data.DataTypes.CachedImage) {
+	public function isImageRelPathUsed(relPath:Null<String>) : Bool {
+		if( relPath==null )
+			return false;
+
 		for(w in worlds)
 		for(l in w.levels)
-			if( l.bgRelPath==img.relPath )
+			if( l.bgRelPath==relPath )
 				return true;
 
 		for(td in defs.tilesets)
-			if( td.relPath==img.relPath )
+			if( td.relPath==relPath )
+				return true;
+
+		for(ed in defs.entities)
+			if( ed.imageRelPath==relPath || ed.uiImageRelPath==relPath )
 				return true;
 
 		return false;
+	}
+
+	function isCachedImageUsed(img:data.DataTypes.CachedImage) {
+		return isImageRelPathUsed(img.relPath);
 	}
 
 	public function garbageCollectUnusedImages() {
@@ -1317,6 +1338,18 @@ class Project {
 
 		for( td in defs.tilesets )
 			td.unsafeRelPathChange( _remapRelativePath(td.relPath) );
+
+		for( ed in defs.entities ) {
+			if( ed.imageRelPath!=null )
+				ed.imageRelPath = _remapRelativePath(ed.imageRelPath);
+			if( ed.uiImageRelPath!=null )
+				ed.uiImageRelPath = _remapRelativePath(ed.uiImageRelPath);
+		}
+
+		for( w in worlds )
+		for( l in w.levels )
+			if( l.bgRelPath!=null )
+				l.bgRelPath = _remapRelativePath(l.bgRelPath);
 
 		for(ed in defs.externalEnums )
 			ed.externalRelPath = _remapRelativePath( ed.externalRelPath );

@@ -167,6 +167,18 @@ class Clipboard {
 				case CFieldDef:
 					var json : ldtk.Json.FieldDefJson = jsonObj;
 					'Field definition "${json.identifier}"';
+
+				case CLevelSelection:
+					var json : GenericLevelElementGroup.CopiedSelectionData = jsonObj;
+					var cells = 0;
+					var entities = 0;
+					if( json!=null && json.layers!=null )
+						for(l in json.layers) {
+							if( l.intGrid!=null ) cells += l.intGrid.length;
+							if( l.tiles!=null ) cells += l.tiles.length;
+							if( l.entities!=null ) entities += l.entities.length;
+						}
+					'Selection ($cells cells, $entities entities)';
 			}
 	}
 

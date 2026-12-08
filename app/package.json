@@ -36,7 +36,10 @@
 		"sortablejs": "^1.15.0"
 	},
 	"devDependencies": {
-		"electron": "^24.1.2",
+		"electron": "^24.8.8",
 		"electron-builder": "^23.6.0"
+	},
+	"allowScripts": {
+		"electron@24.8.8": true
 	}
 }
