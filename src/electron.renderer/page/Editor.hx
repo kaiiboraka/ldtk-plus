@@ -290,17 +290,22 @@ class Editor extends Page {
 
 		updateBanners();
 
+		// Queue of missing external files resolved sequentially with folder retargeting support
+		var missingFilesQueue : Array<{ relPath:String, apply:(newRelPath:String)->Void }> = [];
+
 		// Check external enums
 		if( !project.isBackup() ) {
 			for( relPath in project.defs.getExternalEnumPaths() ) {
 				if( !NT.fileExists( project.makeAbsoluteFilePath(relPath) ) ) {
 					// File not found
-					new ui.modal.dialog.LostFile(relPath, function(newAbsPath) {
-						var newRel = project.makeRelativeFilePath(newAbsPath);
-						if( project.remapExternEnums(relPath, newRel) )
-							Editor.ME.ge.emit( EnumDefChanged );
-						importer.ExternalEnum.sync(newRel);
-						needSaving = true;
+					missingFilesQueue.push({
+						relPath: relPath,
+						apply: function(newRel) {
+							if( project.remapExternEnums(relPath, newRel) )
+								Editor.ME.ge.emit( EnumDefChanged );
+							importer.ExternalEnum.sync(newRel);
+							needSaving = true;
+						},
 					});
 				}
 				else {
@@ -332,8 +337,55 @@ class Editor extends Page {
 		// Load tilesets
 		var tilesetChanged = false;
 		for(td in project.defs.tilesets)
-			if( reloadTileset(td, true) )
+			if( reloadTileset(td, true, missingFilesQueue) )
 				tilesetChanged = true;
+
+		// Check missing level background images & standalone entity images
+		if( !project.isBackup() ) {
+			for( w in project.worlds )
+			for( l in w.levels )
+				if( l.bgRelPath!=null && !NT.fileExists( project.makeAbsoluteFilePath(l.bgRelPath) ) ) {
+					var targetLevel = l;
+					missingFilesQueue.push({
+						relPath: targetLevel.bgRelPath,
+						apply: function(newRelPath) {
+							targetLevel.bgRelPath = newRelPath;
+							project.reloadImage(newRelPath);
+							watcher.watchImage(newRelPath);
+							worldRender.invalidateLevelRender(targetLevel);
+							if( curLevel==targetLevel )
+								levelRender.invalidateUiAndBg();
+						},
+					});
+				}
+
+			for( ed in project.defs.entities ) {
+				if( ed.imageRelPath!=null && !NT.fileExists( project.makeAbsoluteFilePath(ed.imageRelPath) ) ) {
+					var targetEd = ed;
+					missingFilesQueue.push({
+						relPath: targetEd.imageRelPath,
+						apply: function(newRelPath) {
+							targetEd.imageRelPath = newRelPath;
+							project.reloadImage(newRelPath);
+							watcher.watchImage(newRelPath);
+							ge.emit(EntityDefChanged);
+						},
+					});
+				}
+				if( ed.uiImageRelPath!=null && !NT.fileExists( project.makeAbsoluteFilePath(ed.uiImageRelPath) ) ) {
+					var targetEd = ed;
+					missingFilesQueue.push({
+						relPath: targetEd.uiImageRelPath,
+						apply: function(newRelPath) {
+							targetEd.uiImageRelPath = newRelPath;
+							project.reloadImage(newRelPath);
+							watcher.watchImage(newRelPath);
+							ge.emit(EntityDefChanged);
+						},
+					});
+				}
+			}
+		}
 
 		project.tidy(); // Needed to fix enum value colors
 
@@ -377,6 +429,113 @@ class Editor extends Page {
 					break;
 				}
 		}
+
+		if( missingFilesQueue.length>0 )
+			processMissingFilesQueue(missingFilesQueue);
+	}
+
+
+	function normalizeDirKey(absDir:String) : String {
+		var clean = StringTools.replace(absDir, "\\", "/");
+		while( clean.length>1 && StringTools.endsWith(clean, "/") )
+			clean = clean.substr(0, clean.length-1);
+		return clean.toLowerCase();
+	}
+
+
+	function processMissingFilesQueue(queue:Array<{ relPath:String, apply:(newRelPath:String)->Void }>) {
+		var retargetedDirs : Map<String, String> = new Map();
+		var retargetedFiles : Map<String, String> = new Map();
+		var autoResolvedCount = 0;
+		var manualResolvedCount = 0;
+
+		function tryAutoResolve(oldAbsPath:String) : Null<String> {
+			var normFile = normalizeDirKey(oldAbsPath);
+			if( retargetedFiles.exists(normFile) ) {
+				var mappedFile = retargetedFiles.get(normFile);
+				if( NT.fileExists(mappedFile) )
+					return mappedFile;
+			}
+
+			var cleanAbs = StringTools.replace(oldAbsPath, "\\", "/");
+			var oldDir = dn.FilePath.extractDirectoryWithoutSlash(cleanAbs, true);
+			var fileWithExt = dn.FilePath.extractFileWithExt(cleanAbs);
+			var oldDirKey = normalizeDirKey(oldDir);
+
+			// Exact directory match
+			if( retargetedDirs.exists(oldDirKey) ) {
+				var candidate = retargetedDirs.get(oldDirKey) + "/" + fileWithExt;
+				if( NT.fileExists(candidate) )
+					return candidate;
+			}
+
+			// Longest ancestor directory prefix match
+			var bestPrefixLen = -1;
+			var bestCandidate : Null<String> = null;
+			for( origKey => mappedDir in retargetedDirs ) {
+				if( origKey.length>bestPrefixLen && StringTools.startsWith(oldDirKey, origKey + "/") ) {
+					var subTail = oldDir.substr(origKey.length + 1);
+					var candidate = mappedDir + "/" + subTail + "/" + fileWithExt;
+					if( NT.fileExists(candidate) ) {
+						bestPrefixLen = origKey.length;
+						bestCandidate = candidate;
+					}
+				}
+			}
+			return bestCandidate;
+		}
+
+		function finishQueue() {
+			var total = autoResolvedCount + manualResolvedCount;
+			if( total>0 ) {
+				needSaving = true;
+				worldRender.invalidateAllLevelRenders();
+				levelRender.invalidateAll();
+				if( autoResolvedCount>0 )
+					N.success(Lang.t._("Relocated ::total:: missing file(s) (::auto:: auto-matched via folder).", { total:total, auto:autoResolvedCount }));
+				else
+					N.success(Lang.t._("Relocated ::total:: missing file(s).", { total:total }));
+			}
+		}
+
+		function processAt(idx:Int) {
+			while( idx<queue.length ) {
+				var item = queue[idx];
+				var oldAbsPath = StringTools.replace(project.makeAbsoluteFilePath(item.relPath), "\\", "/");
+				var autoAbs = tryAutoResolve(oldAbsPath);
+				if( autoAbs!=null ) {
+					App.LOG.fileOp("Auto-relocated lost file via retargeted folder: "+item.relPath+" -> "+autoAbs);
+					item.apply( project.makeRelativeFilePath(autoAbs) );
+					autoResolvedCount++;
+					idx++;
+					continue;
+				}
+
+				var oldDir = dn.FilePath.extractDirectoryWithoutSlash(oldAbsPath, true);
+				var oldDirKey = normalizeDirKey(oldDir);
+				var oldFileKey = normalizeDirKey(oldAbsPath);
+
+				new ui.modal.dialog.LostFile(
+					item.relPath,
+					function(newAbsPath) {
+						retargetedFiles.set(oldFileKey, newAbsPath);
+						item.apply( project.makeRelativeFilePath(newAbsPath) );
+						manualResolvedCount++;
+						processAt(idx + 1);
+					},
+					function(newAbsDir) {
+						retargetedDirs.set(oldDirKey, newAbsDir);
+					},
+					function() {
+						processAt(idx + 1);
+					}
+				);
+				return;
+			}
+			finishQueue();
+		}
+
+		processAt(0);
 	}
 
 
@@ -454,7 +613,7 @@ class Editor extends Page {
 			N.error("Unknown watched image changed: "+relPath);
 	}
 
-	function reloadTileset(td:data.def.TilesetDef, isInitialLoading=false) {
+	function reloadTileset(td:data.def.TilesetDef, isInitialLoading=false, ?missingQueue:Array<{ relPath:String, apply:(newRelPath:String)->Void }>) {
 		App.LOG.fileOp("Reloading tileset: "+td.identifier+" path="+td.relPath);
 
 		if( !td.hasAtlasPointer() )
@@ -472,13 +631,24 @@ class Editor extends Page {
 			case FileNotFound:
 				if( !project.isBackup() ) {
 					changed = true;
-					new ui.modal.dialog.LostFile( oldRelPath, function(newAbsPath) {
-						var newRelPath = project.makeRelativeFilePath(newAbsPath);
+					var applyRelocatedTileset = function(newRelPath:String) {
 						td.importAtlasImage( newRelPath );
 						td.buildPixelDataAndNotify();
+						watcher.watchImage(newRelPath);
 						ge.emit( TilesetImageLoaded(td, false) );
 						levelRender.invalidateAll();
-					});
+					};
+					if( missingQueue!=null ) {
+						missingQueue.push({
+							relPath: oldRelPath,
+							apply: applyRelocatedTileset,
+						});
+					}
+					else {
+						new ui.modal.dialog.LostFile( oldRelPath, function(newAbsPath) {
+							applyRelocatedTileset( project.makeRelativeFilePath(newAbsPath) );
+						});
+					}
 				}
 
 			case LoadingFailed(_):
